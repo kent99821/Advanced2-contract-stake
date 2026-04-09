@@ -1,6 +1,6 @@
 'use client'
 import { motion } from 'framer-motion';
-import { useStakeContract } from "../../hooks/useContract";
+import { useStakeWriteContract } from "../../hooks/useContract";
 import useRewards from "../../hooks/useRewards";
 import { useCallback, useState } from "react";
 import { Pid } from "../../utils";
@@ -14,23 +14,22 @@ import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 
 const Claim = () => {
-  const stakeContract = useStakeContract();
+  const stakeWriteContract = useStakeWriteContract();
   const { address, isConnected } = useAccount();
   const { rewardsData, canClaim, refresh } = useRewards();
   const [claimLoading, setClaimLoading] = useState(false);
   const { data } = useWalletClient();
 
   const handleClaim = useCallback(async () => {
-    if (!stakeContract || !data) return;
+    if (!stakeWriteContract || !data) return;
     
     try {
       setClaimLoading(true);
-      const tx = await stakeContract.write.claim([Pid]);
+      const tx = await stakeWriteContract.claim(Pid);
       console.log(tx, '===tx===');
-      
-      const res = await waitForTransactionReceipt(data, { hash: tx });
-      
-      if (res.status === 'success') {
+      const receipt = await tx.wait(1);
+      console.log('===receipt====', receipt)
+      if (receipt.status === 1) {
         toast.success('Claim successful!');
         setClaimLoading(false);
         refresh(); // 刷新数据
@@ -42,7 +41,7 @@ const Claim = () => {
       toast.error('Transaction failed. Please try again.');
       console.log(error, 'claim-error');
     }
-  }, [stakeContract, data, refresh]);
+  }, [stakeWriteContract, data, refresh]);
 
 
 

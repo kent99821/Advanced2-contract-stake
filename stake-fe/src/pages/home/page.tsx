@@ -1,6 +1,6 @@
 'use client'
 import { motion } from 'framer-motion';
-import { useStakeContract, useTokenContract } from "../../hooks/useContract";
+import { useStakeWriteContract, useTokenContractByEthers } from "../../hooks/useContract";
 import useRewards from "../../hooks/useRewards";
 import { useCallback, useMemo, useState } from "react";
 import { Pid } from "../../utils";
@@ -18,7 +18,7 @@ import { Card } from '../../components/ui/Card';
 import { StakeContractAddress } from "../../utils/env";
 
 const Home = () => {
-  const stakeContract = useStakeContract();
+  const stakeWriteContract = useStakeWriteContract();
   const { address, isConnected } = useAccount();
   const { rewardsData, poolData, canClaim, refresh } = useRewards();
   const [amount, setAmount] = useState('');
@@ -31,7 +31,7 @@ const Home = () => {
     return !addr || addr === zeroAddress || addr === '0x0000000000000000000000000000000000000000';
   }, [poolData.stTokenAddress]);
 
-  const tokenContract = useTokenContract(poolData.stTokenAddress as Address | undefined);
+  const tokenContract = useTokenContractByEthers(poolData.stTokenAddress as Address | undefined);
 
   const { data: balance, refetch: refetchBalance } = useBalance({
     address: address,
@@ -44,7 +44,7 @@ const Home = () => {
   });
 
   const handleStake = async () => {
-    if (!stakeContract || !data) return;
+    if (!stakeWriteContract || !data) return;
     if (!amount || parseFloat(amount) <= 0) {
       toast.error('Please enter a valid amount');
       return;
@@ -62,9 +62,9 @@ const Home = () => {
       setLoading(true);
 
       if (isEthPool) {
-        const tx = await stakeContract.write.depositETH([], { value: amountWei });
-        const res = await waitForTransactionReceipt(data, { hash: tx });
-        if (res.status === 'success') {
+        const tx = await stakeWriteContract.depositETH({ value: amountWei });
+        const receipt = await tx.wait(1);
+        if (receipt.status === 1) {
           toast.success('Stake successful!');
           setAmount('');
           refetchBalance?.();
@@ -80,11 +80,13 @@ const Home = () => {
         }
         // 处理ERC20 token 质押
         const stakeAddress = StakeContractAddress;
-        const approveTx = await tokenContract.write.approve([stakeAddress, amountWei]);
-        await waitForTransactionReceipt(data, { hash: approveTx });
-        const depositTx = await stakeContract.write.deposit([Pid, amountWei]);
-        const res = await waitForTransactionReceipt(data, { hash: depositTx });
-        if (res.status === 'success') {
+        const approveTx = await tokenContract.approve(stakeAddress, amountWei);
+        const approveReceipt = await approveTx.wait(1);
+        if(approveReceipt?.status !== 1) throw new Error("Approve failed");
+
+        const depositTx = await stakeWriteContract.deposit(Pid, amountWei);
+        const depositReceipt = await depositTx.wait(1);
+        if (depositReceipt.status === 1) {
           toast.success('Stake successful!');
           setAmount('');
           refetchBalance?.();
@@ -102,14 +104,14 @@ const Home = () => {
   };
 
   const handleClaim = async () => {
-    if (!stakeContract || !data) return;
+    if (!stakeWriteContract || !data) return;
     
     try {
       setClaimLoading(true);
-      const tx = await stakeContract.write.claim([Pid]);
-      const res = await waitForTransactionReceipt(data, { hash: tx });
+      const tx = await stakeWriteContract.claim(Pid);
+      const receipt = await tx.wait(1);
       
-      if (res.status === 'success') {
+      if (receipt.status === 1) {
         toast.success('Claim successful!');
         setClaimLoading(false);
         refresh(); // 刷新奖励数据

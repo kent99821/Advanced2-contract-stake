@@ -1,9 +1,9 @@
 'use client'
 import { motion } from 'framer-motion';
-import { useStakeContract } from "../../hooks/useContract";
+import { useStakeReadContract, useStakeWriteContract } from "../../hooks/useContract";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pid } from "../../utils";
-import { useAccount, useWalletClient } from "wagmi";
+import { useAccount, useFeeData, useWalletClient } from "wagmi";
 import { formatUnits, parseUnits } from "viem";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { waitForTransactionReceipt } from "viem/actions";
@@ -24,7 +24,8 @@ const InitData: UserStakeData = {
 };
 
 const Withdraw = () => {
-  const stakeContract = useStakeContract();
+  const stakeReadContract = useStakeReadContract();
+  const stakeWriteContract = useStakeWriteContract();
   const { address, isConnected } = useAccount();
   const [amount, setAmount] = useState('');
   const [unstakeLoading, setUnstakeLoading] = useState(false);
@@ -35,10 +36,10 @@ const Withdraw = () => {
   const isWithdrawable = useMemo(() => Number(userData.withdrawable) > 0 && isConnected, [userData, isConnected]);
 
   const getUserData = useCallback(async () => {
-    if (!stakeContract || !address) return;
-    const staked = await stakeContract.read.stakingBalance([Pid, address]);
+    if (!stakeReadContract || !address) return;
+    const staked = await stakeReadContract.stakingBalance(Pid, address);
     // @ts-ignore
-    const [requestAmount, pendingWithdrawAmount] = await stakeContract.read.withdrawAmount([Pid, address]);
+    const [requestAmount, pendingWithdrawAmount] = await stakeReadContract.withdrawAmount(Pid, address);
     const ava = Number(formatUnits(pendingWithdrawAmount, 18));
     const total = Number(formatUnits(requestAmount, 18));
     setUserData({
@@ -46,16 +47,16 @@ const Withdraw = () => {
       withdrawPending: (total - ava).toFixed(4),
       withdrawable: ava.toString()
     });
-  }, [stakeContract, address]);
+  }, [stakeReadContract, address]);
 
   useEffect(() => {
-    if (stakeContract && address) {
+    if (stakeReadContract && address) {
       getUserData();
     }
-  }, [address, stakeContract, getUserData]);
+  }, [address, stakeReadContract, getUserData]);
 
   const handleUnStake = useCallback(async () => {
-    if (!stakeContract || !data) return;
+    if (!stakeWriteContract || !data) return;
     if (!amount || parseFloat(amount) <= 0) {
       toast.error('Please enter a valid amount');
       return;
@@ -66,10 +67,11 @@ const Withdraw = () => {
     }
     try {
       setUnstakeLoading(true);
-      const tx = await stakeContract.write.unstake([Pid, parseUnits(amount, 18)]);
-      console.log('stakeContract', stakeContract)
+      const tx = await stakeWriteContract.unstake(Pid, parseUnits(amount, 18));
+      console.log('stakeContract', stakeWriteContract)
       console.log('Pid', Pid)
-      await waitForTransactionReceipt(data, { hash: tx });
+      const receipt = await tx.wait(1);
+      if(receipt.status !== 1) throw new Error("Unstake failed");
       toast.success('Unstake successful!');
       setAmount('');
       setUnstakeLoading(false);
@@ -79,14 +81,15 @@ const Withdraw = () => {
       toast.error('Transaction failed. Please try again.');
       console.log(error, 'stake-error');
     }
-  }, [stakeContract, data, amount, userData.staked, getUserData]);
+  }, [stakeWriteContract, data, amount, userData.staked, getUserData]);
 
   const handleWithdraw = useCallback(async () => {
-    if (!stakeContract || !data) return;
+    if (!stakeWriteContract || !data) return;
     try {
       setWithdrawLoading(true);
-      const tx = await stakeContract.write.withdraw([Pid]);
-      await waitForTransactionReceipt(data, { hash: tx });
+      const tx = await stakeWriteContract.withdraw(Pid);
+      const receipt = await tx.wait(1);
+      if(receipt.status !== 1) throw new Error("Withdraw failed");
       toast.success('Withdraw successful!');
       setWithdrawLoading(false);
       getUserData();
@@ -95,7 +98,7 @@ const Withdraw = () => {
       toast.error('Transaction failed. Please try again.');
       console.log(error, 'stake-error');
     }
-  }, [stakeContract, data, getUserData]);
+  }, [stakeWriteContract, data, getUserData]);
 
   const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;

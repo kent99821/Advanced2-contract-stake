@@ -4,6 +4,9 @@ import { useChainId, useWalletClient } from "wagmi"
 import { getContract } from "../utils/contractHelper"
 import { StakeContractAddress } from "../utils/env"
 import { stakeAbi } from '../assets/abis/stake'
+import { useEthersSigner } from "./useEthersSigner"
+import { Contract } from "ethers"
+import { useEthersProvider } from "./useEthersProvider"
 
 const erc20Abi = [
   { inputs: [{ name: 'spender', type: 'address' }, { name: 'amount', type: 'uint256' }], name: 'approve', outputs: [{ type: 'bool' }], stateMutability: 'nonpayable', type: 'function' as const },
@@ -53,4 +56,36 @@ export const useTokenContract = (tokenAddress?: Address | string) => {
     ? (tokenAddress as Address)
     : undefined
   return useContract(addr, erc20Abi as unknown as Abi)
+}
+
+// 使用ethersjs实现合约的hook
+
+// 合约写入
+export const useStakeWriteContract = () => {
+  const signer = useEthersSigner();
+  return useMemo(() => {
+    if(!signer || !StakeContractAddress) return null;
+    return new Contract(StakeContractAddress, stakeAbi, signer);
+  },[signer]);
+}
+// 合约读取
+export const useStakeReadContract = () => {
+  const provider = useEthersProvider();
+  return useMemo(() => {
+    if(!provider || !StakeContractAddress) return null;
+    return new Contract(StakeContractAddress, stakeAbi, provider);
+  }, [provider]);
+}
+
+/** 用于 ERC20 池的 approve，仅当 tokenAddress 有效时返回合约 ethers版本 */
+export const useTokenContractByEthers = (tokenAddress?: Address | string) => {
+  const signer = useEthersSigner();
+  return useMemo(() => {
+    const addr =
+      tokenAddress && tokenAddress !== "0x0000000000000000000000000000000000000000"
+        ? (tokenAddress as string)
+        : undefined
+    if (!signer || !addr) return null
+    return new Contract(addr, erc20Abi, signer)
+  }, [signer, tokenAddress]);
 }
