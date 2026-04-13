@@ -2,47 +2,58 @@
 import { motion } from 'framer-motion';
 import { useStakeWriteContract } from "../../hooks/useContract";
 import useRewards from "../../hooks/useRewards";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Pid } from "../../utils";
-import { useAccount, useWalletClient } from "wagmi";
+import { useAccount, useWalletClient, useWriteContract, useWaitForTransactionReceipt } from "wagmi";
+import { stakeAbi } from '../../assets/abis/stake';
+import { StakeContractAddress } from '../../utils/env';
 import { ConnectButton } from "@rainbow-me/rainbowkit";
-import { waitForTransactionReceipt } from "viem/actions";
 import { toast } from "react-toastify";
 import { FiGift, FiInfo, FiTrendingUp, FiClock, FiZap } from 'react-icons/fi';
 import { cn } from '../../utils/cn';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 
+
 const Claim = () => {
-  const stakeWriteContract = useStakeWriteContract();
   const { address, isConnected } = useAccount();
   const { rewardsData, canClaim, refresh } = useRewards();
   const [claimLoading, setClaimLoading] = useState(false);
-  const { data } = useWalletClient();
 
-  const handleClaim = useCallback(async () => {
-    if (!stakeWriteContract || !data) return;
-    
+  const {writeContractAsync} = useWriteContract();
+  const [txHash, setTxHash] = useState<`0x${string}` | undefined>(undefined);
+  const {isLoading: confirming, isSuccess, isError} = useWaitForTransactionReceipt({
+    hash: txHash
+  });
+
+  const handleClaim = useCallback(async () => {    
     try {
       setClaimLoading(true);
-      const tx = await stakeWriteContract.claim(Pid);
-      console.log(tx, '===tx===');
-      const receipt = await tx.wait(1);
-      console.log('===receipt====', receipt)
-      if (receipt.status === 1) {
-        toast.success('Claim successful!');
-        setClaimLoading(false);
-        refresh(); // 刷新数据
-        return;
-      }
-      toast.error('Claim failed!');
+      const hash = await writeContractAsync({
+        address: StakeContractAddress as `0x${string}`,
+        abi: stakeAbi,
+        functionName: "claim",
+        args: [BigInt(Pid)],
+      });
+      setTxHash(hash);
+      
     } catch (error) {
       setClaimLoading(false);
       toast.error('Transaction failed. Please try again.');
       console.log(error, 'claim-error');
     }
-  }, [stakeWriteContract, data, refresh]);
+  }, [writeContractAsync]);
 
+  useEffect(() => {
+    if (isSuccess) {
+      toast.success('Claim successful!');
+      setClaimLoading(false);
+      refresh(); // 刷新数据
+    }else if(isError){
+      toast.error('Claim failed!');
+      setClaimLoading(false);
+    }
+  },[isSuccess, isError, refresh])
 
 
   return (

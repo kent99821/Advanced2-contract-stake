@@ -1,15 +1,21 @@
-'use client'
-import { motion } from 'framer-motion';
-import { useStakeReadContract, useStakeWriteContract } from "../../hooks/useContract";
+"use client";
+import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pid } from "../../utils";
-import { useAccount, useFeeData, useWalletClient } from "wagmi";
+import {
+  useAccount,
+  useReadContract,
+  useWriteContract,
+  useWaitForTransactionReceipt,
+  useWalletClient,
+} from "wagmi";
 import { formatUnits, parseUnits } from "viem";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
-import { waitForTransactionReceipt } from "viem/actions";
 import { toast } from "react-toastify";
-import { FiArrowUp, FiClock, FiInfo } from 'react-icons/fi';
-import { cn } from '../../utils/cn';
+import { FiArrowUp, FiClock, FiInfo } from "react-icons/fi";
+import { cn } from "../../utils/cn";
+import { StakeContractAddress } from "../../utils/env";
+import { stakeAbi } from "../../assets/abis/stake";
 
 export type UserStakeData = {
   staked: string;
@@ -18,87 +24,124 @@ export type UserStakeData = {
 };
 
 const InitData: UserStakeData = {
-  staked: '0',
-  withdrawable: '0',
-  withdrawPending: '0'
+  staked: "0",
+  withdrawable: "0",
+  withdrawPending: "0",
 };
 
 const Withdraw = () => {
-  const stakeReadContract = useStakeReadContract();
-  const stakeWriteContract = useStakeWriteContract();
   const { address, isConnected } = useAccount();
-  const [amount, setAmount] = useState('');
+  const [amount, setAmount] = useState("");
   const [unstakeLoading, setUnstakeLoading] = useState(false);
   const [withdrawLoading, setWithdrawLoading] = useState(false);
   const { data } = useWalletClient();
   const [userData, setUserData] = useState<UserStakeData>(InitData);
-
-  const isWithdrawable = useMemo(() => Number(userData.withdrawable) > 0 && isConnected, [userData, isConnected]);
-
-  const getUserData = useCallback(async () => {
-    if (!stakeReadContract || !address) return;
-    const staked = await stakeReadContract.stakingBalance(Pid, address);
-    // @ts-ignore
-    const [requestAmount, pendingWithdrawAmount] = await stakeReadContract.withdrawAmount(Pid, address);
-    const ava = Number(formatUnits(pendingWithdrawAmount, 18));
-    const total = Number(formatUnits(requestAmount, 18));
-    setUserData({
-      staked: formatUnits(staked as bigint, 18),
-      withdrawPending: (total - ava).toFixed(4),
-      withdrawable: ava.toString()
+  const [unstakeHash, setUnstakeHash] = useState<`0x${string}` | undefined>(
+    undefined,
+  );
+  const [withdrawHash, setWithdrawHash] = useState<`0x${string}` | undefined>(
+    undefined,
+  );
+  const unstakeReceipt = useWaitForTransactionReceipt({ hash: unstakeHash });
+  const withdrawReceipt = useWaitForTransactionReceipt({ hash: withdrawHash });
+  const { writeContractAsync } = useWriteContract();
+  const isWithdrawable = useMemo(
+    () => Number(userData.withdrawable) > 0 && isConnected,
+    [userData, isConnected],
+  );
+  const { data: stakedBalance, refetch: refetchStakeBalance } = useReadContract(
+    {
+      address: StakeContractAddress,
+      abi: stakeAbi,
+      functionName: "stakingBalance",
+      args: address ? [BigInt(Pid), address] : undefined,
+      query: {
+        enabled: !!address,
+      },
+    },
+  );
+  const { data: withdrawAmountData, refetch: refetchWithdrawAmount } =
+    useReadContract({
+      address: StakeContractAddress,
+      abi: stakeAbi,
+      functionName: "withdrawAmount",
+      args: address ? [BigInt(Pid), address] : undefined,
+      query: {
+        enabled: !!address,
+      },
     });
-  }, [stakeReadContract, address]);
-
   useEffect(() => {
-    if (stakeReadContract && address) {
-      getUserData();
+    if (!address) {
+      setUserData(InitData);
+      return;
     }
-  }, [address, stakeReadContract, getUserData]);
+
+    const staked = stakedBalance as bigint | undefined;
+    const withdrawData = withdrawAmountData as [bigint, bigint] | undefined;
+
+    if (staked !== undefined && withdrawData !== undefined) {
+      const [requestAmount, pendingWithdrawAmount] = withdrawData;
+      const ava = Number(formatUnits(pendingWithdrawAmount, 18));
+      const total = Number(formatUnits(requestAmount, 18));
+
+      setUserData({
+        staked: formatUnits(staked, 18),
+        withdrawPending: (total - ava).toFixed(4),
+        withdrawable: ava.toString(),
+      });
+    }
+  }, [address, stakedBalance, withdrawAmountData]);
 
   const handleUnStake = useCallback(async () => {
-    if (!stakeWriteContract || !data) return;
+    if (!data) return;
     if (!amount || parseFloat(amount) <= 0) {
-      toast.error('Please enter a valid amount');
+      toast.error("Please enter a valid amount");
       return;
     }
     if (parseFloat(amount) > parseFloat(userData.staked)) {
-      toast.error('Amount cannot be greater than staked amount');
+      toast.error("Amount cannot be greater than staked amount");
       return;
     }
     try {
       setUnstakeLoading(true);
-      const tx = await stakeWriteContract.unstake(Pid, parseUnits(amount, 18));
-      console.log('stakeContract', stakeWriteContract)
-      console.log('Pid', Pid)
-      const receipt = await tx.wait(1);
-      if(receipt.status !== 1) throw new Error("Unstake failed");
-      toast.success('Unstake successful!');
-      setAmount('');
-      setUnstakeLoading(false);
-      getUserData();
+      const stakeAddress = StakeContractAddress;
+      const amountWei = parseUnits(amount, 18);
+      const hash = await writeContractAsync({
+        address: stakeAddress,
+        abi: stakeAbi,
+        functionName: "unstake",
+        args: [BigInt(Pid), amountWei],
+      });
+      setUnstakeHash(hash);
     } catch (error) {
       setUnstakeLoading(false);
-      toast.error('Transaction failed. Please try again.');
-      console.log(error, 'stake-error');
+      toast.error("Transaction failed. Please try again.");
+      console.log(error, "stake-error");
+      setUnstakeLoading(false);
     }
-  }, [stakeWriteContract, data, amount, userData.staked, getUserData]);
-
+  }, [data, amount, userData.staked, writeContractAsync]);
+  const refreshData = useCallback(() => {
+    refetchStakeBalance();
+    refetchWithdrawAmount();
+  }, [refetchStakeBalance, refetchWithdrawAmount]);
   const handleWithdraw = useCallback(async () => {
-    if (!stakeWriteContract || !data) return;
+    if (!data) return;
     try {
       setWithdrawLoading(true);
-      const tx = await stakeWriteContract.withdraw(Pid);
-      const receipt = await tx.wait(1);
-      if(receipt.status !== 1) throw new Error("Withdraw failed");
-      toast.success('Withdraw successful!');
-      setWithdrawLoading(false);
-      getUserData();
+      const stakeAddress = StakeContractAddress;
+      const hash = await writeContractAsync({
+        address: stakeAddress,
+        abi: stakeAbi,
+        functionName: "withdraw",
+        args: [BigInt(Pid)],
+      });
+      setWithdrawHash(hash);
     } catch (error) {
       setWithdrawLoading(false);
-      toast.error('Transaction failed. Please try again.');
-      console.log(error, 'stake-error');
+      toast.error("Transaction failed. Please try again.");
+      console.log(error, "stake-error");
     }
-  }, [stakeWriteContract, data, getUserData]);
+  }, [data, writeContractAsync]);
 
   const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
@@ -106,7 +149,38 @@ const Withdraw = () => {
       setAmount(val);
     }
   };
+  useEffect(() => {
+    if (unstakeReceipt.isSuccess) {
+      toast.success("Unstake successful!");
+      setAmount("");
+      setUnstakeLoading(false);
+      refreshData();
+      setUnstakeHash(undefined);
+    }
+  }, [unstakeReceipt.isSuccess, refreshData]);
 
+  useEffect(() => {
+    if (unstakeReceipt.isError) {
+      toast.success("Unstake failed!");
+      setUnstakeLoading(false);
+    }
+  }, [unstakeReceipt.isError]);
+
+  useEffect(() => {
+    if (withdrawReceipt.isSuccess) {
+      toast.success("Withdraw successful!");
+      setWithdrawLoading(false);
+      refreshData();
+      setWithdrawHash(undefined);
+    }
+  }, [withdrawReceipt.isSuccess, refreshData]);
+
+  useEffect(() => {
+    if (withdrawReceipt.isError) {
+      toast.success("Withdraw failed!");
+      setWithdrawLoading(false);
+    }
+  }, [withdrawReceipt.isError]);
   return (
     <div className="w-full max-w-4xl mx-auto">
       <motion.div
@@ -118,9 +192,7 @@ const Withdraw = () => {
         <h1 className="text-4xl font-bold bg-gradient-to-r from-primary-600 to-primary-400 bg-clip-text text-transparent mb-4">
           Withdraw
         </h1>
-        <p className="text-gray-600 text-lg">
-          Unstake and withdraw your ETH
-        </p>
+        <p className="text-gray-600 text-lg">Unstake and withdraw your ETH</p>
       </motion.div>
 
       <motion.div
@@ -131,9 +203,18 @@ const Withdraw = () => {
       >
         {/* Stats Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-          <StatCard label="Staked Amount" value={`${parseFloat(userData.staked).toFixed(4)} ETH`} />
-          <StatCard label="Available to Withdraw" value={`${parseFloat(userData.withdrawable).toFixed(4)} ETH`} />
-          <StatCard label="Pending Withdraw" value={`${parseFloat(userData.withdrawPending).toFixed(4)} ETH`} />
+          <StatCard
+            label="Staked Amount"
+            value={`${parseFloat(userData.staked).toFixed(4)} ETH`}
+          />
+          <StatCard
+            label="Available to Withdraw"
+            value={`${parseFloat(userData.withdrawable).toFixed(4)} ETH`}
+          />
+          <StatCard
+            label="Pending Withdraw"
+            value={`${parseFloat(userData.withdrawPending).toFixed(4)} ETH`}
+          />
         </div>
 
         {/* Unstake Section */}
@@ -151,7 +232,7 @@ const Withdraw = () => {
                 placeholder="0.0"
                 className={cn(
                   "input-field pr-12",
-                  "focus:ring-primary-500 focus:border-primary-500"
+                  "focus:ring-primary-500 focus:border-primary-500",
                 )}
               />
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500">
@@ -173,7 +254,7 @@ const Withdraw = () => {
                 disabled={unstakeLoading || !amount}
                 className={cn(
                   "btn-primary w-full flex items-center justify-center space-x-2",
-                  unstakeLoading && "opacity-70 cursor-not-allowed"
+                  unstakeLoading && "opacity-70 cursor-not-allowed",
                 )}
               >
                 {unstakeLoading ? (
@@ -213,7 +294,9 @@ const Withdraw = () => {
 
           <div className="flex items-center text-sm text-gray-500">
             <FiInfo className="mr-1" />
-            <span>After unstaking, you need to wait 20 minutes to withdraw.</span>
+            <span>
+              After unstaking, you need to wait 20 minutes to withdraw.
+            </span>
           </div>
 
           <motion.button
@@ -223,7 +306,8 @@ const Withdraw = () => {
             disabled={!isWithdrawable || withdrawLoading}
             className={cn(
               "btn-primary w-full flex items-center justify-center space-x-2",
-              (!isWithdrawable || withdrawLoading) && "opacity-70 cursor-not-allowed"
+              (!isWithdrawable || withdrawLoading) &&
+                "opacity-70 cursor-not-allowed",
             )}
           >
             {withdrawLoading ? (

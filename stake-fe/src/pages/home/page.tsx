@@ -1,52 +1,87 @@
-'use client'
-import { motion } from 'framer-motion';
-import { useStakeWriteContract, useTokenContractByEthers } from "../../hooks/useContract";
+"use client";
+import { motion } from "framer-motion";
 import useRewards from "../../hooks/useRewards";
-import { useCallback, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pid } from "../../utils";
-import { useAccount, useWalletClient, useBalance } from "wagmi";
+import {
+  useAccount,
+  useWalletClient,
+  useBalance,
+  useReadContract,
+  useWriteContract,
+  useWaitForTransactionReceipt,
+} from "wagmi";
 import { parseUnits, zeroAddress } from "viem";
 import type { Address } from "viem";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { toast } from "react-toastify";
-import { waitForTransactionReceipt } from "viem/actions";
-import { FiArrowDown, FiInfo, FiZap, FiTrendingUp, FiGift } from 'react-icons/fi';
-import { cn } from '../../utils/cn';
-import { Button } from '../../components/ui/Button';
-import { Input } from '../../components/ui/Input';
-import { Card } from '../../components/ui/Card';
+import { erc20Abi } from "viem";
+import {
+  FiArrowDown,
+  FiInfo,
+  FiZap,
+  FiTrendingUp,
+  FiGift,
+} from "react-icons/fi";
+import { cn } from "../../utils/cn";
+import { Button } from "../../components/ui/Button";
+import { Input } from "../../components/ui/Input";
+import { Card } from "../../components/ui/Card";
 import { StakeContractAddress } from "../../utils/env";
+import { stakeAbi } from "../../assets/abis/stake";
 
 const Home = () => {
-  const stakeWriteContract = useStakeWriteContract();
   const { address, isConnected } = useAccount();
   const { rewardsData, poolData, canClaim, refresh } = useRewards();
-  const [amount, setAmount] = useState('');
+  const [amount, setAmount] = useState("");
   const [loading, setLoading] = useState(false);
   const [claimLoading, setClaimLoading] = useState(false);
   const { data } = useWalletClient();
-
+  const [approveHash, setApproveHash] = useState<`0x${string}` | undefined>(
+    undefined,
+  );
+  const [isApproving, setIsApproving] = useState(false);
+  const [depositHash, setDepositHash] = useState<`0x${string}` | undefined>(
+    undefined,
+  );
+  const [claimHash, setClaimHash] = useState<`0x${string}` | undefined>(
+    undefined,
+  );
+  // 监听交易确认
+  const approveReceipt = useWaitForTransactionReceipt({ hash: approveHash });
+  const depositReceipt = useWaitForTransactionReceipt({ hash: depositHash });
+  const claimReceipt = useWaitForTransactionReceipt({ hash: claimHash });
+  const {data: ethPid} = useReadContract({
+    address: StakeContractAddress,
+    abi: stakeAbi,
+    functionName: 'ETH_PID'
+  });
   const isEthPool = useMemo(() => {
-    const addr = poolData.stTokenAddress;
-    return !addr || addr === zeroAddress || addr === '0x0000000000000000000000000000000000000000';
-  }, [poolData.stTokenAddress]);
-
-  const tokenContract = useTokenContractByEthers(poolData.stTokenAddress as Address | undefined);
-
+    const addr = poolData?.stTokenAddress;
+    return (
+      Pid === Number(ethPid) ||
+      !addr ||
+      addr === zeroAddress ||
+      addr === "0x0000000000000000000000000000000000000000"
+    );
+  }, [poolData?.stTokenAddress, ethPid]);
   const { data: balance, refetch: refetchBalance } = useBalance({
     address: address,
-    token: isEthPool ? undefined : (poolData.stTokenAddress as Address | undefined),
+    token: isEthPool
+      ? undefined
+      : (poolData.stTokenAddress as Address | undefined),
     query: {
       enabled: isConnected && (isEthPool || !!poolData.stTokenAddress),
       refetchInterval: 10000,
       refetchIntervalInBackground: false,
-    }
+    },
   });
-
+  const tokenAddress = poolData.stTokenAddress as Address | undefined;
+  const { writeContractAsync } = useWriteContract();
   const handleStake = async () => {
-    if (!stakeWriteContract || !data) return;
+    if (!data) return;
     if (!amount || parseFloat(amount) <= 0) {
-      toast.error('Please enter a valid amount');
+      toast.error("Please enter a valid amount");
       return;
     }
 
@@ -54,76 +89,153 @@ const Home = () => {
     const amountWei = parseUnits(amount, decimals);
 
     if (!balance || parseFloat(amount) > parseFloat(balance.formatted)) {
-      toast.error('Amount cannot be greater than current balance');
+      toast.error("Amount cannot be greater than current balance");
       return;
     }
 
     try {
       setLoading(true);
-
+      const stakeAddress = StakeContractAddress;
       if (isEthPool) {
-        const tx = await stakeWriteContract.depositETH({ value: amountWei });
-        const receipt = await tx.wait(1);
-        if (receipt.status === 1) {
-          toast.success('Stake successful!');
-          setAmount('');
-          refetchBalance?.();
-          refresh();
-          return;
-        }
-        toast.error('Stake failed!');
+        const hash = await writeContractAsync({
+          address: stakeAddress,
+          abi: stakeAbi,
+          functionName: "depositETH",
+          value: amountWei,
+          args: [],
+        });
+        setDepositHash(hash);
       } else {
-        if (!tokenContract) {
-          toast.error('Token contract not ready');
+        // if (!canUseToken) {
+        //   toast.error("Token contract not ready");
+        //   setLoading(false);
+        //   return;
+        // }
+        if (!tokenAddress) {
+          toast.error("Token contract not ready");
           setLoading(false);
           return;
         }
         // 处理ERC20 token 质押
-        const stakeAddress = StakeContractAddress;
-        const approveTx = await tokenContract.approve(stakeAddress, amountWei);
-        const approveReceipt = await approveTx.wait(1);
-        if(approveReceipt?.status !== 1) throw new Error("Approve failed");
-
-        const depositTx = await stakeWriteContract.deposit(Pid, amountWei);
-        const depositReceipt = await depositTx.wait(1);
-        if (depositReceipt.status === 1) {
-          toast.success('Stake successful!');
-          setAmount('');
-          refetchBalance?.();
-          refresh();
-          return;
-        }
-        toast.error('Stake failed!');
+        const hash = await writeContractAsync({
+          address: tokenAddress,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [stakeAddress as `0x${string}`, amountWei],
+        });
+        setApproveHash(hash);
+        setIsApproving(true);
       }
     } catch (error) {
-      toast.error('Transaction failed. Please try again.');
-      console.log(error, 'stake-error');
-    } finally {
+      toast.error("Transaction failed. Please try again.");
+      console.log(error, "stake-error");
       setLoading(false);
     }
   };
-
+  useEffect(() => {
+    if (approveReceipt.isSuccess && isApproving && amount) {
+      const performDeposit = async () => {
+        try {
+          const decimals = balance?.decimals ?? 18;
+          const amountWei = parseUnits(amount, decimals);
+          const stakeAddress = StakeContractAddress;
+          
+          // 第二步：调用 stake 合约的 deposit 函数
+          // deposit 函数签名: deposit(uint256 _pid, uint256 _amount)
+          const depositHash = await writeContractAsync({
+            address: stakeAddress,
+            abi: stakeAbi,
+            functionName: "deposit",
+            args: [BigInt(Pid), amountWei], // ✅ 需要传递 pid 和金额
+          });
+          setDepositHash(depositHash);
+          setIsApproving(false);
+        } catch (error) {
+          console.error("Deposit error:", error);
+          toast.error("Deposit failed after approval");
+          setLoading(false);
+          setIsApproving(false);
+        }
+      };
+      performDeposit();
+    }
+  }, [approveReceipt.isSuccess, isApproving, amount, balance?.decimals, writeContractAsync]);
   const handleClaim = async () => {
-    if (!stakeWriteContract || !data) return;
-    
+    if (!data) return;
+
     try {
       setClaimLoading(true);
-      const tx = await stakeWriteContract.claim(Pid);
-      const receipt = await tx.wait(1);
-      
-      if (receipt.status === 1) {
-        toast.success('Claim successful!');
-        setClaimLoading(false);
-        refresh(); // 刷新奖励数据
-        return;
-      }
-      toast.error('Claim failed!');
+      // const tx = await stakeWriteContract.claim(Pid);
+      // const receipt = await tx.wait(1);
+      const stakeAddress = StakeContractAddress;
+      const hash = await writeContractAsync({
+        address: stakeAddress,
+        abi: stakeAbi,
+        functionName: "claim",
+        args: [BigInt(Pid)],
+      });
+      setClaimHash(hash);
     } catch (error) {
       setClaimLoading(false);
-      toast.error('Transaction failed. Please try again.');
-      console.log(error, 'claim-error');
+      toast.error("Transaction failed. Please try again.");
+      console.log(error, "claim-error");
     }
   };
+useEffect(() => {
+  if(depositReceipt.isSuccess){
+    toast.success("Stake successful");
+    setAmount("");
+    refetchBalance();
+    refresh();
+    setLoading(false);
+    setApproveHash(undefined);
+    setDepositHash(undefined);
+  }
+}, [depositReceipt.isSuccess, refetchBalance, refresh]);
+
+useEffect(()=>{
+  if(depositReceipt.isError){
+    toast.error("Stake failed");
+    setLoading(false);
+    setApproveHash(undefined);
+    setDepositHash(undefined);
+    setIsApproving(false);
+  }
+}, [depositReceipt.isError]);
+
+useEffect(() => {
+  if(claimReceipt.isSuccess){
+    toast.success("Claim successful");
+    refresh();
+    setClaimLoading(false);
+    setClaimHash(undefined);
+  }
+}, [claimReceipt.isSuccess, refresh]);
+
+useEffect(()=>{
+  if(claimReceipt.isError){
+    toast.error("Claim failed");
+    setClaimLoading(false);
+    setClaimHash(undefined);
+  }
+}, [depositReceipt.isError]);
+
+useEffect(() => {
+  if(approveReceipt.isError && isApproving) {
+    toast.error("Token approval failed!");
+    setLoading(false);
+    setIsApproving(false);
+    setApproveHash(undefined);
+  }
+}, [approveReceipt.isError, isApproving]);
+  // 显示加载状态
+  if (!poolData || poolData.stTokenAddress === undefined) {
+    return (
+      <div className="flex justify-center items-center min-h-screen">
+        <div className="text-gray-400">Loading pool data...</div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -138,7 +250,7 @@ const Home = () => {
             animate={{ rotate: 360 }}
             transition={{ duration: 20, repeat: Infinity, ease: "linear" }}
             className="w-24 h-24 rounded-full border-2 border-primary-500/20 flex items-center justify-center shadow-xl"
-            style={{ boxShadow: '0 0 60px 0 rgba(14,165,233,0.15)' }}
+            style={{ boxShadow: "0 0 60px 0 rgba(14,165,233,0.15)" }}
           >
             <FiZap className="w-12 h-12 text-primary-500" />
           </motion.div>
@@ -146,9 +258,7 @@ const Home = () => {
         <h1 className="text-4xl font-bold bg-gradient-to-r from-primary-400 to-primary-600 bg-clip-text text-transparent mb-2">
           MetaNode Stake
         </h1>
-        <p className="text-gray-400 text-xl">
-          Stake ETH to earn tokens
-        </p>
+        <p className="text-gray-400 text-xl">Stake ETH to earn tokens</p>
       </motion.div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 max-w-6xl mx-auto">
@@ -161,9 +271,12 @@ const Home = () => {
                 <FiTrendingUp className="w-8 h-8 sm:w-10 sm:h-10 text-primary-400" />
               </div>
               <div className="flex flex-col justify-center flex-1 min-w-0 items-center sm:items-start">
-                <span className="text-gray-400 text-base sm:text-lg mb-1">Staked Amount</span>
+                <span className="text-gray-400 text-base sm:text-lg mb-1">
+                  Staked Amount
+                </span>
                 <span className="text-3xl sm:text-5xl font-bold bg-gradient-to-r from-primary-400 to-primary-600 bg-clip-text text-transparent leading-tight break-all">
-                  {parseFloat(poolData.stTokenAmount || '0').toFixed(4)} {isEthPool ? 'ETH' : 'Token'}
+                  {parseFloat(poolData.stTokenAmount || "0").toFixed(4)}{" "}
+                  {isEthPool ? "ETH" : "Token"}
                 </span>
               </div>
             </div>
@@ -176,8 +289,16 @@ const Home = () => {
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 placeholder="0.0"
-                rightElement={<span className="text-gray-500">{isEthPool ? 'ETH' : 'Token'}</span>}
-                helperText={balance ? `Available: ${parseFloat(balance.formatted).toFixed(4)} ${isEthPool ? 'ETH' : 'Token'}` : undefined}
+                rightElement={
+                  <span className="text-gray-500">
+                    {isEthPool ? "ETH" : "Token"}
+                  </span>
+                }
+                helperText={
+                  balance
+                    ? `Available: ${parseFloat(balance.formatted).toFixed(4)} ${isEthPool ? "ETH" : "Token"}`
+                    : undefined
+                }
                 className="text-lg sm:text-xl py-3 sm:py-5"
               />
             </div>
@@ -199,7 +320,7 @@ const Home = () => {
                   className="py-3 sm:py-5 text-lg sm:text-xl"
                 >
                   <FiArrowDown className="w-6 h-6 sm:w-7 sm:h-7" />
-                  <span>Stake {isEthPool ? 'ETH' : 'Token'}</span>
+                  <span>Stake {isEthPool ? "ETH" : "Token"}</span>
                 </Button>
               )}
             </div>
@@ -215,7 +336,9 @@ const Home = () => {
                 <FiGift className="w-8 h-8 sm:w-10 sm:h-10 text-green-400" />
               </div>
               <div className="flex flex-col justify-center flex-1 min-w-0 items-center sm:items-start">
-                <span className="text-gray-400 text-base sm:text-lg mb-1">Pending Rewards</span>
+                <span className="text-gray-400 text-base sm:text-lg mb-1">
+                  Pending Rewards
+                </span>
                 <span className="text-3xl sm:text-5xl font-bold bg-gradient-to-r from-green-400 to-green-600 bg-clip-text text-transparent leading-tight break-all">
                   {parseFloat(rewardsData.pendingReward).toFixed(4)} MetaNode
                 </span>
@@ -230,7 +353,10 @@ const Home = () => {
                   <div className="text-sm text-blue-300">
                     <p className="font-medium mb-1">How rewards work:</p>
                     <ul className="space-y-1 text-xs">
-                      <li>• Rewards accumulate based on your staked amount and time</li>
+                      <li>
+                        • Rewards accumulate based on your staked amount and
+                        time
+                      </li>
                       <li>• You can claim rewards anytime</li>
                       <li>• Rewards are paid in MetaNode tokens</li>
                     </ul>

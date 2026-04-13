@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useAccount } from 'wagmi';
-import { formatUnits } from 'viem';
-import { useStakeReadContract } from './useContract';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAccount, useReadContract } from 'wagmi';
+import { formatUnits, zeroAddress  } from 'viem';
 import { Pid } from '../utils';
 import { addMetaNodeToMetaMask } from '../utils/metamask';
-import { retryWithDelay } from '../utils/retry';
+import { stakeAbi } from '../assets/abis/stake';
+import { StakeContractAddress } from '../utils/env';
 
 export type RewardsData = {
   pendingReward: string;
@@ -17,14 +17,13 @@ type UserData = [bigint, bigint, bigint]; // [stAmount, finishedMetaNode, pendin
 type PoolData = [string, bigint, bigint, bigint, bigint, bigint, bigint]; // [stTokenAddress, poolWeight, lastRewardBlock, accMetaNodePerST, stTokenAmount, minDepositAmount, unstakeLockedBlocks]
 
 const useRewards = () => {
-  const stakeReadContract = useStakeReadContract();
+  
   const { address, isConnected } = useAccount();
   const [rewardsData, setRewardsData] = useState<RewardsData>({
     pendingReward: '0',
     stakedAmount: '0',
     lastUpdate: 0
   });
-  const [loading, setLoading] = useState(false);
 
   const [poolData, setPoolData] = useState<Record<string, string>>({
     poolWeight: '0',
@@ -34,104 +33,101 @@ const useRewards = () => {
 
   const [metaNodeAddress, setMetaNodeAddress] = useState<string>('');
 
-  const fetchPoolData = useCallback(async () => {
-    if (!stakeReadContract || !address || !isConnected) return;
+  const {
+    data: userData,
+    error: userError,
+    refetch: refetchUser,
+    isFetching: isUserFetching,
+  } = useReadContract({
+    address: StakeContractAddress as `0x${string}`,
+    abi: stakeAbi,
+    functionName: 'user',
+    args: [BigInt(Pid), address as `0x${string}`],
+    query: {
+      enabled: isConnected && !!address,
+      refetchInterval: 60000,
+    },
+  })
 
-    try {
-      const pool = await retryWithDelay(() => 
-        stakeReadContract.pool(Pid) as Promise<PoolData>
-      );
-
-      console.log('poolInfo:::', pool);
-      
-      setPoolData({
-        poolWeight: formatUnits(pool[1] as bigint || BigInt(0), 18),
-        lastRewardBlock: formatUnits(pool[2] as bigint || BigInt(0), 18),
-        accMetaNodePerShare: formatUnits(pool[3] as bigint || BigInt(0), 18),
-        stTokenAmount: formatUnits(pool[4] as bigint || BigInt(0), 18),
-        minDepositAmount: formatUnits(pool[5] as bigint || BigInt(0), 18),
-        unstakeLockedBlocks: formatUnits(pool[6] as bigint || BigInt(0), 18),
-        stTokenAddress: pool[0] as string
-      });
-    } catch (error) {
-      console.error('Failed to fetch pool data:', error);
+  const {
+    data: stakedAmount,
+    error: stakedError,
+    refetch: refetchStaked,
+    isFetching: isStakedFetching,
+  } = useReadContract({
+    address: StakeContractAddress as `0x${string}`,
+    abi: stakeAbi,
+    functionName: 'stakingBalance',
+    args: [BigInt(Pid), address as `0x${string}`],
+    query: {
+      enabled: isConnected && !!address,
+      refetchInterval: 60000,
     }
-  }, [stakeReadContract, address, isConnected]);
+  });
 
-  // 获取MetaNode代币地址
-  const fetchMetaNodeAddress = useCallback(async () => {
-    if (!stakeReadContract) return;
-
-    try {
-      const address = await retryWithDelay(() => 
-        stakeReadContract.MetaNode() as Promise<string>
-      );
-      setMetaNodeAddress(address as string);
-    } catch (error) {
-      console.error('Failed to fetch MetaNode address:', error);
+  const {
+    data: pool,
+    error: poolError,
+    refetch: refetchPool,
+    isFetching: isPoolFetching,
+  } = useReadContract({
+    address: StakeContractAddress as `0x${string}`,
+    abi: stakeAbi,
+    functionName: 'pool',
+    args: [BigInt(Pid)],
+    query: {
+      enabled: isConnected,
+      refetchInterval: 60000,
     }
-  }, [stakeReadContract]);
-
-  const fetchRewardsData = useCallback(async () => {
-    if (!stakeReadContract || !address || !isConnected) return;
-
-    try {
-      setLoading(true);
-      
-      // 获取用户数据
-      const userData = await retryWithDelay(() => 
-        stakeReadContract.user(Pid, address) as Promise<UserData>
-      );
-      const stakedAmount = await retryWithDelay(() => 
-        stakeReadContract.stakingBalance(Pid, address) as Promise<bigint>
-      );
-
-      console.log('User data:', userData);
-      console.log('Staked amount:', stakedAmount);
-
-      setRewardsData({
-        pendingReward: formatUnits(userData[2] || BigInt(0), 18),
-        stakedAmount: formatUnits(stakedAmount as bigint || BigInt(0), 18),
-        lastUpdate: Date.now()
-      });
-    } catch (error) {
-      console.error('Failed to fetch rewards data:', error);
-      // 设置默认值
-      setRewardsData({
-        pendingReward: '0',
-        stakedAmount: '0',
-        lastUpdate: Date.now()
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [stakeReadContract, address, isConnected]);
+  });
+  const {
+    data: metaNode,
+    error: metaNodeError,
+    refetch: refetchMetaNode,
+    isFetching: isMetaNodeFetching,
+  } = useReadContract({
+    address: StakeContractAddress as `0x${string}`,
+    abi: stakeAbi,
+    functionName: 'MetaNode',
+    query: {
+      enabled: isConnected,
+      refetchInterval: 60000,
+    },
+  });
 
   // 初始加载
   useEffect(() => {
-    if (isConnected && address) {
-      fetchRewardsData();
-      fetchPoolData();
-      fetchMetaNodeAddress();
-    }
-  }, [isConnected, address, fetchRewardsData, fetchPoolData, fetchMetaNodeAddress]);
+    if (!userData || stakedAmount == null) return;
+    const user = userData as UserData;
+    const staked = stakedAmount as bigint;
+    setRewardsData({
+      pendingReward: formatUnits(user[2] ?? BigInt(0), 18),
+      stakedAmount: formatUnits(staked, 18),
+      lastUpdate: Date.now(),
+    })
+  }, [userData, stakedAmount]);
 
-  // 定期刷新数据（每60秒）
   useEffect(() => {
-    if (!isConnected || !address) return;
+    if(!pool) return;
 
-    const interval = setInterval(() => {
-      fetchRewardsData();
-    }, 60000); // 60秒
-
-    return () => clearInterval(interval);
-  }, [isConnected, address, fetchRewardsData]);
-
-  // 手动刷新
+    const p = pool as PoolData;
+    setPoolData({
+      poolWeight: formatUnits(p[1] ?? BigInt(0), 18),
+      lastRewardBlock: formatUnits(p[2] ?? BigInt(0), 18),
+      accMetaNodePerShare: formatUnits(p[3] ?? BigInt(0), 18),
+      stTokenAmount: formatUnits(p[4] ?? BigInt(0), 18),
+      minDepositAmount: formatUnits(p[5] ?? BigInt(0), 18),
+      unstakeLockedBlocks: formatUnits(p[6] ?? BigInt(0), 18),
+      stTokenAddress: p[0] ?? zeroAddress,
+    });
+  }, [pool])
+  
   const refresh = useCallback(() => {
-    fetchRewardsData();
-  }, [fetchRewardsData]);
-
+    refetchUser();
+    refetchStaked();
+    refetchPool();
+    refetchMetaNode();
+  }, [refetchUser, refetchStaked, refetchPool, refetchMetaNode]);
   // 添加MetaNode代币到MetaMask
   const addMetaNodeToWallet = useCallback(async () => {
     if (!metaNodeAddress) {
@@ -147,6 +143,10 @@ const useRewards = () => {
     }
   }, [metaNodeAddress]);
 
+  const loading = useMemo(
+    () => isUserFetching || isStakedFetching || isPoolFetching || isMetaNodeFetching,
+    [isUserFetching, isStakedFetching, isPoolFetching, isMetaNodeFetching]
+    )
   return {
     rewardsData,
     loading,
