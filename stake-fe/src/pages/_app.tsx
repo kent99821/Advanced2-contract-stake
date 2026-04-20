@@ -11,10 +11,36 @@ import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import Head from 'next/head';
 import Layout from '../components/Layout';
+import { metaMaskWallet, coinbaseWallet, walletConnectWallet } from '@kent99821/wallet-connector';
+import dynamic from 'next/dynamic';
 
-const client = new QueryClient();
+// 动态导入 WalletProvider，禁用 SSR
+const WalletProvider = dynamic(
+  () => import('@kent99821/wallet-connector').then(mod => mod.WalletProvider),
+  { 
+    ssr: false,
+    loading: () => <div>Loading wallet...</div>
+  }
+);
 
 function MyApp({ Component, pageProps }: AppProps) {
+  const chains = [
+  {
+    id: 1,
+    name: 'Ethereum',
+    rpcUrl: 'https://mainnet.infura.io/v3/0fb2a856b6bf4127bd95792466a58dc8',
+    currency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  },
+  {
+    id: 11155111,
+    name: 'Sepolia',
+    rpcUrl: 'https://sepolia.infura.io/v3/0fb2a856b6bf4127bd95792466a58dc8',
+    currency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 },
+  },
+];
+
+const wallets = [metaMaskWallet, coinbaseWallet, walletConnectWallet];
+const client = new QueryClient();
   return (
     <>
       <Head>
@@ -29,6 +55,7 @@ function MyApp({ Component, pageProps }: AppProps) {
         <WagmiProvider config={config}>
           <QueryClientProvider client={client}>
             <RainbowKitProvider locale='en-US'>
+            <WalletProvider chains={chains} wallets={wallets}>
               <ToastContainer
                 position="top-right"
                 autoClose={3000}
@@ -45,6 +72,7 @@ function MyApp({ Component, pageProps }: AppProps) {
                 progressClassName="custom-toast-progress"
               />
               <Layout><Component {...pageProps} /></Layout>
+              </WalletProvider>
             </RainbowKitProvider>
           </QueryClientProvider>
         </WagmiProvider>
