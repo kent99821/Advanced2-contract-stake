@@ -1,7 +1,7 @@
 "use client";
 import { motion } from "framer-motion";
 import useRewards from "../../hooks/useRewards";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Pid } from "../../utils";
 import {
   useAccount,
@@ -29,6 +29,8 @@ import { Input } from "../../components/ui/Input";
 import { Card } from "../../components/ui/Card";
 import { StakeContractAddress } from "../../utils/env";
 import { stakeAbi } from "../../assets/abis/stake";
+import { config } from "../../utils/wagmi";
+import { waitForTransactionReceipt } from "@wagmi/core";
 
 const Home = () => {
   const { address, isConnected } = useAccount();
@@ -37,24 +39,10 @@ const Home = () => {
   const [loading, setLoading] = useState(false);
   const [claimLoading, setClaimLoading] = useState(false);
   const { data } = useWalletClient();
-  const [approveHash, setApproveHash] = useState<`0x${string}` | undefined>(
-    undefined,
-  );
-  const [isApproving, setIsApproving] = useState(false);
-  const [depositHash, setDepositHash] = useState<`0x${string}` | undefined>(
-    undefined,
-  );
-  const [claimHash, setClaimHash] = useState<`0x${string}` | undefined>(
-    undefined,
-  );
-  // 监听交易确认
-  const approveReceipt = useWaitForTransactionReceipt({ hash: approveHash });
-  const depositReceipt = useWaitForTransactionReceipt({ hash: depositHash });
-  const claimReceipt = useWaitForTransactionReceipt({ hash: claimHash });
-  const {data: ethPid} = useReadContract({
+  const { data: ethPid } = useReadContract({
     address: StakeContractAddress,
     abi: stakeAbi,
-    functionName: 'ETH_PID'
+    functionName: "ETH_PID",
   });
   const isEthPool = useMemo(() => {
     const addr = poolData?.stTokenAddress;
@@ -104,130 +92,90 @@ const Home = () => {
           value: amountWei,
           args: [],
         });
-        setDepositHash(hash);
+        const receipt = await waitForTransactionReceipt(config, {
+          hash,
+        });
+        if (receipt.status === "success") {
+          toast.success("Stake successful!");
+          setAmount("");
+          refetchBalance();
+          refresh();
+        } else {
+          throw new Error("Transaction failed");
+        }
       } else {
-        // if (!canUseToken) {
-        //   toast.error("Token contract not ready");
-        //   setLoading(false);
-        //   return;
-        // }
         if (!tokenAddress) {
           toast.error("Token contract not ready");
           setLoading(false);
           return;
         }
         // 处理ERC20 token 质押
-        const hash = await writeContractAsync({
+        const approveHash = await writeContractAsync({
           address: tokenAddress,
           abi: erc20Abi,
           functionName: "approve",
           args: [stakeAddress as `0x${string}`, amountWei],
         });
-        setApproveHash(hash);
-        setIsApproving(true);
-      }
-    } catch (error) {
-      toast.error("Transaction failed. Please try again.");
-      console.log(error, "stake-error");
-      setLoading(false);
-    }
-  };
-  useEffect(() => {
-    if (approveReceipt.isSuccess && isApproving && amount) {
-      const performDeposit = async () => {
-        try {
-          const decimals = balance?.decimals ?? 18;
-          const amountWei = parseUnits(amount, decimals);
-          const stakeAddress = StakeContractAddress;
-          
-          // 第二步：调用 stake 合约的 deposit 函数
-          // deposit 函数签名: deposit(uint256 _pid, uint256 _amount)
-          const depositHash = await writeContractAsync({
+        const approveReceipt = await waitForTransactionReceipt(config, {
+          hash:approveHash
+        });
+        if(approveReceipt.status !== 'success'){
+          throw new Error("Approve failed");
+        }
+        toast.info("Approve confirmed, depositing...");
+        const depositHash = await writeContractAsync({
             address: stakeAddress,
             abi: stakeAbi,
             functionName: "deposit",
             args: [BigInt(Pid), amountWei], // ✅ 需要传递 pid 和金额
           });
-          setDepositHash(depositHash);
-          setIsApproving(false);
-        } catch (error) {
-          console.error("Deposit error:", error);
-          toast.error("Deposit failed after approval");
-          setLoading(false);
-          setIsApproving(false);
+        const depositReceipt = await waitForTransactionReceipt(config, {
+          hash:depositHash
+        });
+        if(depositReceipt.status === 'success'){
+          toast.success("Stake successful!");
+          setAmount("");
+          refetchBalance();
+          refresh();
+        }else{
+          throw new Error("Deposit failed");
         }
-      };
-      performDeposit();
+      }
+    } catch (error) {
+      toast.error("Transaction failed. Please try again.");
+      console.log(error, "stake-error");
+    }finally{
+      setLoading(false);
     }
-  }, [approveReceipt.isSuccess, isApproving, amount, balance?.decimals, writeContractAsync]);
+  };
   const handleClaim = async () => {
     if (!data) return;
-
     try {
       setClaimLoading(true);
       // const tx = await stakeWriteContract.claim(Pid);
       // const receipt = await tx.wait(1);
       const stakeAddress = StakeContractAddress;
-      const hash = await writeContractAsync({
+      const claimHash = await writeContractAsync({
         address: stakeAddress,
         abi: stakeAbi,
         functionName: "claim",
         args: [BigInt(Pid)],
       });
-      setClaimHash(hash);
+      const claimReceipt = await waitForTransactionReceipt(config, {
+        hash: claimHash
+      });
+      if(claimReceipt.status === 'success'){
+        toast.success("Claim successful!");
+        refresh();
+      }
     } catch (error) {
       setClaimLoading(false);
       toast.error("Transaction failed. Please try again.");
       console.log(error, "claim-error");
+    } finally{
+      setClaimLoading(false);
     }
   };
-useEffect(() => {
-  if(depositReceipt.isSuccess){
-    toast.success("Stake successful");
-    setAmount("");
-    refetchBalance();
-    refresh();
-    setLoading(false);
-    setApproveHash(undefined);
-    setDepositHash(undefined);
-  }
-}, [depositReceipt.isSuccess, refetchBalance, refresh]);
-
-useEffect(()=>{
-  if(depositReceipt.isError){
-    toast.error("Stake failed");
-    setLoading(false);
-    setApproveHash(undefined);
-    setDepositHash(undefined);
-    setIsApproving(false);
-  }
-}, [depositReceipt.isError]);
-
-useEffect(() => {
-  if(claimReceipt.isSuccess){
-    toast.success("Claim successful");
-    refresh();
-    setClaimLoading(false);
-    setClaimHash(undefined);
-  }
-}, [claimReceipt.isSuccess, refresh]);
-
-useEffect(()=>{
-  if(claimReceipt.isError){
-    toast.error("Claim failed");
-    setClaimLoading(false);
-    setClaimHash(undefined);
-  }
-}, [depositReceipt.isError]);
-
-useEffect(() => {
-  if(approveReceipt.isError && isApproving) {
-    toast.error("Token approval failed!");
-    setLoading(false);
-    setIsApproving(false);
-    setApproveHash(undefined);
-  }
-}, [approveReceipt.isError, isApproving]);
   // 显示加载状态
   if (!poolData || poolData.stTokenAddress === undefined) {
     return (
